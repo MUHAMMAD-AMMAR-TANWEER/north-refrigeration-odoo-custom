@@ -1,0 +1,220 @@
+name: Deploy to Production
+
+on:
+  workflow_dispatch:  # Manual trigger
+    inputs:
+      skip_backup:
+        description: 'Skip database backup (not recommended)'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*.*.*'  # Trigger on version tags like v1.0.0
+
+env:
+  DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+  DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+  DEPLOY_PATH: /opt/odoo/custom-addons
+  ODOO_SERVICE: odoo.service
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://erp-northrefrigeration.com
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Add server to known hosts
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -H ${{ secrets.DEPLOY_HOST }} >> ~/.ssh/known_hosts
+
+      - name: Verify SSH connection
+        run: |
+          echo "Testing SSH connection to ${{ secrets.DEPLOY_HOST }}..."
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} 'echo "SSH connection successful"'
+
+      - name: Pre-deployment health check
+        run: |
+          echo "Running pre-deployment health check..."
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            if systemctl is-active --quiet odoo.service; then
+              echo "✓ Odoo service is running"
+            else
+              echo "✗ Odoo service is not running!"
+              exit 1
+            fi
+
+            if curl -sf https://erp-northrefrigeration.com/web/health > /dev/null 2>&1 || curl -sf http://localhost:8069 > /dev/null 2>&1; then
+              echo "✓ Odoo web interface is accessible"
+            else
+              echo "✗ Odoo web interface is not accessible!"
+              exit 1
+            fi
+          '
+
+      - name: Backup database
+        if: ${{ !inputs.skip_backup }}
+        run: |
+          echo "Creating database backup..."
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            BACKUP_FILE="/var/backups/odoo/DARC_$(date +%Y%m%d_%H%M%S).sql"
+            sudo -u postgres pg_dump DARC > "$BACKUP_FILE"
+
+            if [ -f "$BACKUP_FILE" ]; then
+              BACKUP_SIZE=$(du -h "$BACKUP_FILE" | cut -f1)
+              echo "✓ Backup created: $BACKUP_FILE ($BACKUP_SIZE)"
+
+              # Keep only last 7 backups
+              cd /var/backups/odoo/
+              ls -t DARC_*.sql | tail -n +8 | xargs -r rm
+              echo "✓ Old backups cleaned up (keeping 7 most recent)"
+            else
+              echo "✗ Backup failed!"
+              exit 1
+            fi
+          '
+
+      - name: Create deployment directory
+        run: |
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            if [ ! -d "${{ env.DEPLOY_PATH }}" ]; then
+              sudo mkdir -p ${{ env.DEPLOY_PATH }}
+              sudo chown odoo:odoo ${{ env.DEPLOY_PATH }}
+              sudo chmod 755 ${{ env.DEPLOY_PATH }}
+              echo "✓ Created deployment directory: ${{ env.DEPLOY_PATH }}"
+            else
+              echo "✓ Deployment directory exists: ${{ env.DEPLOY_PATH }}"
+            fi
+          '
+
+      - name: Deploy custom addons
+        run: |
+          echo "Deploying custom addons to production..."
+
+          # Sync addons directory
+          rsync -avz --delete \
+            --exclude='.git' \
+            --exclude='*.pyc' \
+            --exclude='__pycache__' \
+            --exclude='.pytest_cache' \
+            --exclude='*.log' \
+            addons/ \
+            ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:${{ env.DEPLOY_PATH }}/
+
+          # Set proper permissions
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            sudo chown -R odoo:odoo ${{ env.DEPLOY_PATH }}
+            sudo chmod -R 755 ${{ env.DEPLOY_PATH }}
+            echo "✓ Custom addons deployed successfully"
+
+            # List deployed modules
+            echo "Deployed modules:"
+            find ${{ env.DEPLOY_PATH }} -maxdepth 1 -type d -not -path ${{ env.DEPLOY_PATH }} -exec basename {} \;
+          '
+
+      - name: Deploy deployment scripts
+        run: |
+          echo "Deploying deployment scripts..."
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            sudo mkdir -p /opt/odoo/deployment
+          '
+
+          rsync -avz \
+            deployment/ \
+            ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:/tmp/deployment-scripts/
+
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            sudo cp /tmp/deployment-scripts/*.sh /opt/odoo/deployment/
+            sudo chmod +x /opt/odoo/deployment/*.sh
+            rm -rf /tmp/deployment-scripts
+            echo "✓ Deployment scripts updated"
+          '
+
+      - name: Restart Odoo service
+        run: |
+          echo "Restarting Odoo service..."
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            sudo systemctl restart ${{ env.ODOO_SERVICE }}
+            echo "Waiting for Odoo to start..."
+            sleep 15
+          '
+
+      - name: Post-deployment health check
+        run: |
+          echo "Running post-deployment health check..."
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            if [ -f /opt/odoo/deployment/healthcheck.sh ]; then
+              bash /opt/odoo/deployment/healthcheck.sh
+            else
+              # Fallback health check
+              if systemctl is-active --quiet odoo.service; then
+                echo "✓ Odoo service is running"
+              else
+                echo "✗ Odoo service failed to start!"
+                exit 1
+              fi
+
+              # Try up to 6 times (30 seconds) for web interface
+              for i in {1..6}; do
+                if curl -sf http://localhost:8069 > /dev/null 2>&1; then
+                  echo "✓ Odoo web interface is accessible"
+                  exit 0
+                fi
+                echo "Waiting for Odoo web interface... ($i/6)"
+                sleep 5
+              done
+
+              echo "✗ Odoo web interface not accessible after 30 seconds!"
+              exit 1
+            fi
+          '
+
+      - name: Deployment summary
+        if: success()
+        run: |
+          echo "========================================="
+          echo "✅ DEPLOYMENT SUCCESSFUL"
+          echo "========================================="
+          echo "Environment: Production"
+          echo "URL: https://erp-northrefrigeration.com"
+          echo "Deployed at: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "Commit: ${{ github.sha }}"
+          echo "========================================="
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "========================================="
+          echo "⚠️  DEPLOYMENT FAILED - INITIATING ROLLBACK"
+          echo "========================================="
+          ssh ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} '
+            if [ -f /opt/odoo/deployment/rollback.sh ]; then
+              echo "Running rollback script..."
+              bash /opt/odoo/deployment/rollback.sh
+            else
+              echo "Rollback script not found. Attempting manual rollback..."
+              sudo systemctl restart ${{ env.ODOO_SERVICE }}
+              sleep 10
+
+              if systemctl is-active --quiet ${{ env.ODOO_SERVICE }}; then
+                echo "Service restarted successfully"
+              else
+                echo "⚠️  Service failed to restart. Manual intervention required!"
+              fi
+            fi
+          '
+          echo "========================================="
+          echo "Please check logs and investigate the failure"
+          echo "========================================="
+          exit 1

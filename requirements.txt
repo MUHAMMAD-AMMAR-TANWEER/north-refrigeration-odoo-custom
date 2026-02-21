@@ -1,0 +1,13 @@
+# Additional Python dependencies for custom Odoo modules
+# These are dependencies beyond what Odoo already provides
+
+# Add your custom module dependencies here
+# For example:
+# requests>=2.28.0
+# pandas>=1.5.0
+# pillow>=9.0.0
+
+# Development dependencies (optional)
+# pylint>=2.15.0
+# pytest>=7.0.0
+# black>=22.0.0

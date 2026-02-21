@@ -1,0 +1,119 @@
+name: CI - Odoo Module Tests
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [develop]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: test_db
+          POSTGRES_USER: odoo
+          POSTGRES_PASSWORD: odoo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3-dev \
+            libxml2-dev \
+            libxslt1-dev \
+            libldap2-dev \
+            libsasl2-dev \
+            libtiff5-dev \
+            libjpeg8-dev \
+            libopenjp2-7-dev \
+            zlib1g-dev \
+            libfreetype6-dev \
+            liblcms2-dev \
+            libwebp-dev \
+            libharfbuzz-dev \
+            libfribidi-dev \
+            libxcb1-dev \
+            libpq-dev
+
+      - name: Install Odoo dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt || echo "No additional requirements"
+
+      - name: Install Odoo
+        run: |
+          wget -q -O - https://nightly.odoo.com/odoo.key | sudo apt-key add -
+          echo "deb http://nightly.odoo.com/19.0/nightly/deb/ ./" | sudo tee /etc/apt/sources.list.d/odoo.list
+          sudo apt-get update
+          sudo apt-get install -y odoo
+
+      - name: Configure Odoo
+        run: |
+          mkdir -p ~/.odoorc
+          cat > ~/.odoorc <<EOF
+          [options]
+          addons_path = /usr/lib/python3/dist-packages/odoo/addons,${{ github.workspace }}/addons
+          admin_passwd = admin
+          db_host = localhost
+          db_port = 5432
+          db_user = odoo
+          db_password = odoo
+          EOF
+
+      - name: Run Odoo base tests
+        run: |
+          odoo -c ~/.odoorc -d test_db -i base --test-enable --stop-after-init --log-level=test
+
+      - name: Test custom modules
+        run: |
+          if [ "$(ls -A addons/)" ]; then
+            for module_dir in addons/*/; do
+              if [ -f "$module_dir/__manifest__.py" ]; then
+                module_name=$(basename "$module_dir")
+                echo "Testing module: $module_name"
+                odoo -c ~/.odoorc -d test_db -i "$module_name" --test-enable --stop-after-init --log-level=test || exit 1
+              fi
+            done
+          else
+            echo "No custom modules found, skipping module tests"
+          fi
+
+      - name: Code quality checks
+        run: |
+          if [ "$(find addons/ -name '*.py' 2>/dev/null)" ]; then
+            pip install pylint
+            echo "Running syntax checks on Python files..."
+            find addons/ -name "*.py" -exec python3 -m py_compile {} \; || exit 1
+            echo "All Python files passed syntax check"
+          else
+            echo "No Python files found, skipping quality checks"
+          fi
+
+      - name: Test summary
+        if: always()
+        run: |
+          echo "================================"
+          echo "Test Summary"
+          echo "================================"
+          echo "Custom modules tested: $(find addons/ -name '__manifest__.py' | wc -l)"
+          echo "Status: ${{ job.status }}"

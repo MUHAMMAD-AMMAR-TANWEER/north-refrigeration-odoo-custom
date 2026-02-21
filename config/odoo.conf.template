@@ -1,0 +1,82 @@
+[options]
+; Odoo 19 Community Edition Configuration Template
+; Copy this file to /etc/odoo/odoo.conf and customize
+
+; ====================
+; Database Configuration
+; ====================
+db_host = False
+db_port = False
+db_user = odoo
+db_password = YOUR_DB_PASSWORD_HERE
+db_maxconn = 64
+db_name = DARC
+
+; ====================
+; Network Configuration
+; ====================
+xmlrpc_port = 8069
+longpolling_port = 8072
+xmlrpc_interface =
+proxy_mode = True
+
+; ====================
+; Security
+; ====================
+; Master password for database management operations
+admin_passwd = YOUR_MASTER_PASSWORD_HERE
+
+; ====================
+; Addons Path
+; ====================
+; Include custom addons directory
+addons_path = /usr/lib/python3/dist-packages/odoo/addons,/opt/odoo/custom-addons
+
+; ====================
+; Workers Configuration
+; ====================
+; For development: workers = 0 (threaded mode)
+; For production: workers = (CPU_cores * 2) + 1
+workers = 4
+max_cron_threads = 2
+
+; ====================
+; Memory Limits
+; ====================
+; Adjust based on available server RAM
+limit_memory_hard = 2684354560    ; 2.5 GB
+limit_memory_soft = 2147483648    ; 2 GB
+limit_request = 8192
+limit_time_cpu = 600              ; 10 minutes
+limit_time_real = 1200            ; 20 minutes
+
+; ====================
+; Logging
+; ====================
+logfile = /var/log/odoo/odoo-server.log
+log_level = info
+; Options: debug, info, warn, error, critical
+log_handler = :INFO
+
+; ====================
+; Miscellaneous
+; ====================
+default_productivity_apps = True
+without_demo = True
+list_db = False
+
+; ====================
+; Email Configuration (optional)
+; ====================
+; email_from = noreply@yourcompany.com
+; smtp_server = smtp.gmail.com
+; smtp_port = 587
+; smtp_ssl = True
+; smtp_user = your_email@gmail.com
+; smtp_password = your_password
+
+; ====================
+; Performance
+; ====================
+; osv_memory_age_limit = 1.0
+; osv_memory_count_limit = False
